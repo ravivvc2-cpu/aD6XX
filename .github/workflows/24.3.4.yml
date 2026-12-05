@@ -198,6 +198,9 @@ jobs:
 
       - name: Compilar
         run: |
+          OPTS=mesa/meson.options; [ -f "$OPTS" ] || OPTS=mesa/meson_options.txt
+          MAXAPI=$(grep -A8 "platform-sdk-version" "$OPTS" | grep -oE "max *: *[0-9]+" | grep -oE "[0-9]+" | head -1 || true)
+          if [ -n "$MAXAPI" ] && [ "$API" -gt "$MAXAPI" ]; then echo "AVISO: API $API acima do maximo do Mesa ($MAXAPI). Usando $MAXAPI."; API=$MAXAPI; fi
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CF="-ffunction-sections -fdata-sections"
