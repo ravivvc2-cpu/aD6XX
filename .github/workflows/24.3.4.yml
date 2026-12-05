@@ -1,4 +1,4 @@
-name: Build Turnip beta 23.3.6 (Mesa limpo)
+name: Build Turnip beta 21.3.8 (Mesa limpo)
 
 # Compila o Turnip (Vulkan Adreno) de uma tag do Mesa, para Android arm64 via KGSL.
 # Receita de build baseada no projeto aD6XXR1 (que compilou e rodou de verdade),
@@ -13,13 +13,13 @@ on:
     inputs:
       nome:
         description: "Nome do driver"
-        default: "Turnip-beta-23.3.6"
+        default: "Turnip-beta-21.3.8"
       versao:
         description: "Versao (o X de Nome.X)"
         default: "1"
       mesa_tag:
         description: "Tag do Mesa"
-        default: "mesa-23.3.6"
+        default: "mesa-21.3.8"
       vulkan_beta:
         description: "Extensoes beta do Vulkan (true = como o aD6XXR1.0, false = como o .1)"
         type: boolean
