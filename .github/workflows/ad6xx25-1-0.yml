@@ -210,14 +210,29 @@ jobs:
           cpu = 'armv8'
           endian = 'little'
           X
-          meson setup build mesa --cross-file cross.txt \
-            -Dbuildtype=release -Doptimization=$OPT -Dstrip=false \
-            -Dplatforms=android -Dplatform-sdk-version=$API -Dandroid-stub=true \
-            -Dandroid-libbacktrace=disabled -Degl=disabled \
-            -Dgallium-drivers= -Dvulkan-drivers=freedreno -Dvulkan-beta=$VULKAN_BETA \
-            -Dfreedreno-kmds=kgsl -Dallow-fallback-for=libdrm -Dvideo-codecs= \
-            -Dc_args="$CF" -Dcpp_args="$CF" \
+          OPTS=mesa/meson.options; [ -f "$OPTS" ] || OPTS=mesa/meson_options.txt
+          ARGS=(
+            -Dbuildtype=release -Doptimization=$OPT -Dstrip=false
+            -Dplatforms=android -Dplatform-sdk-version=$API -Dandroid-stub=true
+            -Degl=disabled -Dgallium-drivers= -Dvulkan-drivers=freedreno
+            -Dfreedreno-kmds=kgsl
+            -Dc_args="$CF" -Dcpp_args="$CF"
             -Dc_link_args="-Wl,--gc-sections" -Dcpp_link_args="-Wl,--gc-sections"
+          )
+          # Opcoes que nem toda versao do Mesa tem: so passa se existirem nesta versao
+          opt() {
+            if grep -qE "['\"]$1['\"]" "$OPTS"; then
+              ARGS+=("-D$1=$2")
+            else
+              echo "AVISO: opcao $1 nao existe no Mesa $MESA_REF, ignorada"
+            fi
+          }
+          opt android-libbacktrace disabled
+          opt vulkan-beta "$VULKAN_BETA"
+          opt allow-fallback-for libdrm
+          opt video-codecs ""
+          echo "Opcoes do meson: ${ARGS[*]}"
+          meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
 
       - name: Empacotar
@@ -286,4 +301,3 @@ jobs:
           name: meson-log
           path: build/meson-logs/meson-log.txt
           if-no-files-found: ignore
-          
