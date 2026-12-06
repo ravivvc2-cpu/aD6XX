@@ -45,10 +45,6 @@ on:
       android_api:
         description: "API do Android (Android 13 = 33)"
         default: "33"
-      lto:
-        description: "LTO thin (otimiza o driver inteiro de uma vez; build mais demorado, pode falhar no link)"
-        type: boolean
-        default: true
       publicar_release:
         description: "Criar uma Release no GitHub com o zip (nao expira como o artifact)"
         type: boolean
@@ -71,7 +67,6 @@ jobs:
       TUNING: ${{ inputs.cpu_tuning }}
       APPLY_PATCHES: ${{ inputs.apply_patches }}
       API: ${{ inputs.android_api }}
-      LTO: ${{ inputs.lto }}
 
     steps:
       - name: Checkout (para ler patches/)
@@ -253,7 +248,6 @@ jobs:
             *freedreno-kmds=kgsl*|*freedreno-kgsl=true*) ;;
             *) echo "ERRO: esta versao do Mesa nao tem opcao de KGSL. Abortando."; exit 1 ;;
           esac
-          if [ "$LTO" = "true" ]; then ARGS+=(-Db_lto=true -Db_lto_mode=thin); fi
           echo "Opcoes do meson: ${ARGS[*]}"
           meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
@@ -338,4 +332,3 @@ jobs:
           name: meson-log
           path: build/meson-logs/meson-log.txt
           if-no-files-found: ignore
-          
