@@ -78,7 +78,7 @@ jobs:
             -Dllvm=disabled
           ninja -C build-android
 
-      - name: Package driver (adpkg zip)
+      - name: Package compatible zip
         run: |
           set -euo pipefail
           PRESET="${{ matrix.preset }}"
@@ -91,10 +91,13 @@ jobs:
           SO=$(find mesa-src/build-android -name "libvulkan_freedreno.so" | head -n1)
           [ -n "$SO" ] || (echo "libvulkan_freedreno.so not found" && exit 1)
 
-          PKG="turnip-a6xx-${PRESET}-v1"
-          mkdir -p "dist/$PKG"
-          cp "$SO" "dist/$PKG/vulkan_freedreno.so"
-          cat > "dist/$PKG/meta.json" <<JSON
+          mkdir -p dist/pkg
+          # nomes comuns usados por diferentes emuladores/loaders
+          cp "$SO" dist/pkg/vulkan.freedreno.so
+          cp "$SO" dist/pkg/libvulkan_freedreno.so
+          cp "$SO" dist/pkg/vulkan.adreno.so
+
+          cat > dist/pkg/meta.json <<JSON
           {
             "schemaVersion": 1,
             "name": "${NAME} v1",
@@ -107,11 +110,14 @@ jobs:
             "libraryName": "vulkan_freedreno.so"
           }
           JSON
-          (cd dist && zip -r "Turnip-A6xx-${PRESET}-v1.adpkg.zip" "$PKG")
+
+          # também inclui meta na raiz e dentro de pasta (compatibilidade)
+          mkdir -p "dist/turnip-a6xx-${PRESET}-v1"
+          cp dist/pkg/* "dist/turnip-a6xx-${PRESET}-v1/"
+          (cd dist && zip -r "Turnip-A6xx-${PRESET}-v1.adpkg.zip" "turnip-a6xx-${PRESET}-v1" pkg/meta.json pkg/vulkan.freedreno.so pkg/libvulkan_freedreno.so pkg/vulkan.adreno.so)
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: Turnip-A6xx-${{ matrix.preset }}
           path: dist/Turnip-A6xx-${{ matrix.preset }}-v1.adpkg.zip
-          
