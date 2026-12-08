@@ -1,16 +1,16 @@
-name: Build Turnip A6xx (Entry/Mid/High - presets)
+name: Build Turnip A6xx (Entry/Mid/High - estavel)
 
 on:
   workflow_dispatch:
     inputs:
       mesa_tag:
-        description: "Tag do Mesa"
-        default: "mesa-25.2.0"
+        description: "Tag do Mesa (25+ recomendado: 25.3.6)"
+        default: "mesa-25.3.6"
       versao:
         description: "Versao (sufixo dos pacotes)"
-        default: "2"
+        default: "5"
       vulkan_beta:
-        description: "Extensoes beta do Vulkan"
+        description: "Extensoes beta do Vulkan (false = mais conservador)"
         type: boolean
         default: false
       limitar:
@@ -23,10 +23,6 @@ on:
         type: choice
         options: ["2", "3", "s"]
         default: "2"
-      cpu_tuning:
-        description: "Ajuste de CPU para SD865/870 (NAO use para distribuir)"
-        type: boolean
-        default: false
       android_api:
         description: "API do Android"
         default: "33"
@@ -35,19 +31,14 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [entry, mid, high]
     env:
       VERSAO: ${{ inputs.versao }}
       MESA_TAG: ${{ inputs.mesa_tag }}
       VULKAN_BETA: ${{ inputs.vulkan_beta }}
       LIMITAR: ${{ inputs.limitar }}
       OPT: ${{ inputs.otimizacao }}
-      TUNING: ${{ inputs.cpu_tuning }}
       API: ${{ inputs.android_api }}
-      PRESET: ${{ matrix.preset }}
+      TUNING: "false"
 
     steps:
       - name: Checkout
@@ -70,7 +61,10 @@ jobs:
           if git ls-remote --exit-code --tags --refs "$URL" "refs/tags/$MESA_TAG" >/dev/null 2>&1; then
             REF="$MESA_TAG"
           else
-            REF="$(git ls-remote --tags --refs "$URL" 'mesa-25.2.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
+            REF="$(git ls-remote --tags --refs "$URL" 'mesa-25.3.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
+            if [ -z "$REF" ]; then
+              REF="$(git ls-remote --tags --refs "$URL" 'mesa-25.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
+            fi
             if [ -z "$REF" ]; then REF="$MESA_TAG"; fi
             echo "Tag '$MESA_TAG' nao existe. Usando '$REF' no lugar."
           fi
@@ -79,30 +73,6 @@ jobs:
           cd mesa
           echo "MESA_COMMIT=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
           echo "MESA_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-
-      - name: Aplicar preset (tentativa segura)
-        run: |
-          cd mesa
-          python3 - <<'PY'
-          import os, pathlib, re
-          preset = os.environ.get("PRESET","entry")
-          # Tenta ajustar default do autotune do Turnip (se o padrão existir nesta versão do Mesa)
-          # bandwidth=0, profiled=1 (valores comuns no driconf do Turnip; se não bater, não altera)
-          target = "1" if preset in ("mid","high") else "0"
-          paths = list(pathlib.Path("src/freedreno/vulkan").rglob("*.c")) + list(pathlib.Path("src/freedreno/vulkan").rglob("*.cc"))
-          changed = False
-          for p in paths:
-              t = p.read_text(errors="ignore")
-              if 'tu_autotune_algorithm' in t:
-                  # tenta padrão driConfEnum/int comum
-                  new = re.sub(r'(tu_autotune_algorithm"\s*,\s*)\d+', r'\g<1>'+target, t)
-                  if new != t:
-                      p.write_text(new)
-                      print(f"[preset] ajustado {p}")
-                      changed = True
-          if not changed:
-              print("[preset] nenhum padrao encontrado; build segue com defaults do Mesa (seguro)")
-          PY
 
       - name: Debloat da tabela de GPUs (opcional)
         if: env.LIMITAR != 'nenhum'
@@ -157,7 +127,6 @@ jobs:
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CF="-ffunction-sections -fdata-sections"
-          if [ "$TUNING" = "true" ]; then CF="$CF -march=armv8.2-a+dotprod+fp16 -mtune=cortex-a77"; fi
           cat > cross.txt <<X
           [binaries]
           ar = '$TC/llvm-ar'
@@ -181,32 +150,42 @@ jobs:
             -Dc_args="$CF" -Dcpp_args="$CF"
             -Dc_link_args="-Wl,--gc-sections" -Dcpp_link_args="-Wl,--gc-sections"
           )
-          opt() { if grep -qE "['\"]$1['\"]" "$OPTS"; then ARGS+=("-D$1=$2"); else echo "AVISO: opcao $1 nao existe"; fi; }
+          opt() {
+            if grep -qE "['\"]$1['\"]" "$OPTS"; then
+              ARGS+=("-D$1=$2")
+            else
+              echo "AVISO: opcao $1 nao existe no Mesa $MESA_REF, ignorada"
+            fi
+          }
           opt android-libbacktrace disabled
           opt vulkan-beta "$VULKAN_BETA"
           opt allow-fallback-for libdrm
           opt video-codecs ""
+          echo "Opcoes do meson: ${ARGS[*]}"
           meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
 
-      - name: Empacotar
+      - name: Empacotar 3 drivers (pasta unica)
         run: |
           set -euo pipefail
           TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           SO=$(find build -name libvulkan_freedreno.so | head -1)
+          echo "Driver: $SO"
           test -f "$SO"
-          case "$PRESET" in
-            entry) NAME="Turnip-A6xx-Entry"; DESC="Adreno 600 mobile ENTRY (A605 A610 A612 A613 A615 A616) - safe/bandwidth" ;;
-            mid)   NAME="Turnip-A6xx-Mid";   DESC="Adreno 600 mobile MID (A618 A619 A619L A620 A642L A644) - balanced/profiled" ;;
-            high)  NAME="Turnip-A6xx-High";  DESC="Adreno 600 mobile HIGH (A630 A640 A650 A660) - performance/profiled" ;;
-          esac
-          PKGNAME="${NAME}.${VERSAO}"
-          mkdir -p out pkg
-          cp "$SO" pkg/vulkan.adreno.so
-          patchelf --set-soname vulkan.adreno.so pkg/vulkan.adreno.so
-          cp pkg/vulkan.adreno.so "out/${PKGNAME}-unstripped.so"
-          "$TC/llvm-strip" --strip-unneeded pkg/vulkan.adreno.so
-          cat > pkg/meta.json <<J
+
+          OUTDIR="out/Turnip-A6xx-${MESA_REF}-v${VERSAO}"
+          mkdir -p "$OUTDIR"
+
+          make_pkg() {
+            local PRESET="$1" NAME="$2" DESC="$3"
+            local PKGNAME="${NAME}.${VERSAO}"
+            local DIR="pkg-${PRESET}"
+            rm -rf "$DIR"
+            mkdir "$DIR"
+            cp "$SO" "$DIR/vulkan.adreno.so"
+            patchelf --set-soname vulkan.adreno.so "$DIR/vulkan.adreno.so"
+            "$TC/llvm-strip" --strip-unneeded "$DIR/vulkan.adreno.so"
+            cat > "$DIR/meta.json" <<J
           {
             "schemaVersion": 1,
             "name": "${PKGNAME}",
@@ -219,7 +198,7 @@ jobs:
             "libraryName": "vulkan.adreno.so"
           }
           J
-          cat > pkg/build-info.txt <<I
+            cat > "$DIR/build-info.txt" <<I
           nome: ${PKGNAME}
           preset: ${PRESET}
           mesa_ref: ${MESA_REF}
@@ -231,18 +210,36 @@ jobs:
           otimizacao: ${OPT}
           cpu_tuning: ${TUNING}
           I
-          (cd pkg && zip -9 "../out/${PKGNAME}.zip" meta.json vulkan.adreno.so build-info.txt)
+            (cd "$DIR" && zip -9 "../${OUTDIR}/${PKGNAME}.zip" meta.json vulkan.adreno.so build-info.txt)
+          }
 
-      - name: Publicar driver
+          # Mesmo build seguro, 3 pacotes (Opção B). Sem overclock/voltagem.
+          make_pkg entry "Turnip-A6xx-Entry" "Adreno 600 mobile ENTRY (A605 A610 A612 A613 A615 A616) - safe"
+          make_pkg mid   "Turnip-A6xx-Mid"   "Adreno 600 mobile MID (A618 A619 A619L A620 A642L A644) - balanced"
+          make_pkg high  "Turnip-A6xx-High"  "Adreno 600 mobile HIGH (A630 A640 A650 A660) - performance"
+
+          cat > "$OUTDIR/LEIA-ME.txt" <<TXT
+          Turnip A6xx (Mesa ${MESA_REF}) - 3 pacotes
+          - Turnip-A6xx-Entry.${VERSAO}.zip: A605 A610 A612 A613 A615 A616
+          - Turnip-A6xx-Mid.${VERSAO}.zip:   A618 A619 A619L A620 A642L A644
+          - Turnip-A6xx-High.${VERSAO}.zip:  A630 A640 A650 A660
+
+          Importar o zip da faixa do seu celular no emulador (Custom GPU Driver).
+          Build seguro: sem overclock/undervolt/alteracao de voltagem.
+          TXT
+
+          ls -la "$OUTDIR"
+
+      - name: Publicar pasta com os 3 drivers
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.preset }}-${{ env.MESA_TAG }}
-          path: out/*.zip
+          name: Turnip-A6xx-${{ env.MESA_REF }}
+          path: out/Turnip-A6xx-*
 
       - name: Publicar log de build (sempre)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: meson-log-${{ matrix.preset }}
+          name: meson-log
           path: build/meson-logs/meson-log.txt
           if-no-files-found: ignore
