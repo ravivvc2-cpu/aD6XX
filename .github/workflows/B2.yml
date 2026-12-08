@@ -1,21 +1,17 @@
-name: Build Turnip A6xx (Mesa 26.2.8 - unico)
+name: Build Turnip A6xx (26.2.8 - stability-first)
 
 on:
   workflow_dispatch:
     inputs:
       nome:
         description: "Nome do driver"
-        default: "Turnip-A6xx-Mesa26.2.8"
+        default: "Turnip-A6xx-Estavel"
       versao:
         description: "Versao (o X de Nome.X)"
         default: "1"
       mesa_tag:
-        description: "Tag do Mesa (26.2.8 = branch 26.2 madura)"
+        description: "Tag do Mesa"
         default: "mesa-26.2.8"
-      vulkan_beta:
-        description: "Extensoes beta do Vulkan (false = mais estavel/frametime)"
-        type: boolean
-        default: false
       android_api:
         description: "API do Android (Android 13 = 33)"
         default: "33"
@@ -28,8 +24,8 @@ jobs:
       NOME: ${{ inputs.nome }}
       VERSAO: ${{ inputs.versao }}
       MESA_TAG: ${{ inputs.mesa_tag }}
-      VULKAN_BETA: ${{ inputs.vulkan_beta }}
       API: ${{ inputs.android_api }}
+      VULKAN_BETA: "false"
       OPT: "2"
 
     steps:
@@ -51,8 +47,6 @@ jobs:
       - name: Baixar Mesa (fallback dentro da 26.2)
         run: |
           URL=https://gitlab.freedesktop.org/mesa/mesa.git
-          echo "Ultimas tags 26.2 no GitLab:"
-          git ls-remote --tags --refs "$URL" 'mesa-26.2*' | sed 's#.*refs/tags/##' | sort -V | tail -5
           if git ls-remote --exit-code --tags --refs "$URL" "refs/tags/$MESA_TAG" >/dev/null 2>&1; then
             REF="$MESA_TAG"
           else
@@ -66,7 +60,7 @@ jobs:
           echo "MESA_COMMIT=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
           echo "MESA_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
 
-      - name: Compilar
+      - name: Compilar (sem tuning, sem beta, O2)
         run: |
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
@@ -109,7 +103,7 @@ jobs:
           meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
 
-      - name: Empacotar (1 driver pra toda a linha 600)
+      - name: Empacotar (1 driver unico)
         run: |
           TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
           PKGNAME="${NOME}.${VERSAO}"
@@ -125,7 +119,7 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "${PKGNAME}",
-            "description": "Mesa ${MESA_REF#mesa-}, KGSL, beta=${VULKAN_BETA}, Adreno 600 mobile (A605-A660). Focus frametime. No OC/voltage.",
+            "description": "Mesa ${MESA_REF#mesa-}, KGSL, beta=${VULKAN_BETA}, Adreno 600 mobile. Stability-first, no tuning. No OC/voltage.",
             "author": "custom",
             "packageVersion": "${VERSAO}",
             "vendor": "Mesa",
