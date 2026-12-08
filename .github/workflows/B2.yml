@@ -1,30 +1,23 @@
-name: Build Turnip A6xx (Entry/Mid/High - estavel)
+name: Build Turnip A6xx (Mesa 26.2.8 - unico)
 
 on:
   workflow_dispatch:
     inputs:
-      mesa_tag:
-        description: "Tag do Mesa (25+ recomendado: 25.3.6)"
-        default: "mesa-25.3.6"
+      nome:
+        description: "Nome do driver"
+        default: "Turnip-A6xx-Mesa26.2.8"
       versao:
-        description: "Versao (sufixo dos pacotes)"
-        default: "5"
+        description: "Versao (o X de Nome.X)"
+        default: "1"
+      mesa_tag:
+        description: "Tag do Mesa (26.2.8 = branch 26.2 madura)"
+        default: "mesa-26.2.8"
       vulkan_beta:
-        description: "Extensoes beta do Vulkan (false = mais conservador)"
+        description: "Extensoes beta do Vulkan (false = mais estavel/frametime)"
         type: boolean
         default: false
-      limitar:
-        description: "Tabela de GPUs"
-        type: choice
-        options: [nenhum, a6xx, a650]
-        default: nenhum
-      otimizacao:
-        description: "Otimizacao do compilador"
-        type: choice
-        options: ["2", "3", "s"]
-        default: "2"
       android_api:
-        description: "API do Android"
+        description: "API do Android (Android 13 = 33)"
         default: "33"
 
 jobs:
@@ -32,13 +25,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      NOME: ${{ inputs.nome }}
       VERSAO: ${{ inputs.versao }}
       MESA_TAG: ${{ inputs.mesa_tag }}
       VULKAN_BETA: ${{ inputs.vulkan_beta }}
-      LIMITAR: ${{ inputs.limitar }}
-      OPT: ${{ inputs.otimizacao }}
       API: ${{ inputs.android_api }}
-      TUNING: "false"
+      OPT: "2"
 
     steps:
       - name: Checkout
@@ -53,19 +45,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build glslang-tools bison flex patchelf zip pkg-config python3-pip python3-yaml python3-mako python3-ply
+          sudo apt-get install -y llvm-dev libclang-dev libclc-dev libllvmspirvlib-dev spirv-tools || true
           sudo pip install --break-system-packages "meson>=1.4" mako pyyaml packaging ply
 
-      - name: Baixar Mesa (com fallback de tag)
+      - name: Baixar Mesa (fallback dentro da 26.2)
         run: |
           URL=https://gitlab.freedesktop.org/mesa/mesa.git
+          echo "Ultimas tags 26.2 no GitLab:"
+          git ls-remote --tags --refs "$URL" 'mesa-26.2*' | sed 's#.*refs/tags/##' | sort -V | tail -5
           if git ls-remote --exit-code --tags --refs "$URL" "refs/tags/$MESA_TAG" >/dev/null 2>&1; then
             REF="$MESA_TAG"
           else
-            REF="$(git ls-remote --tags --refs "$URL" 'mesa-25.3.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
-            if [ -z "$REF" ]; then
-              REF="$(git ls-remote --tags --refs "$URL" 'mesa-25.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
-            fi
-            if [ -z "$REF" ]; then REF="$MESA_TAG"; fi
+            REF="$(git ls-remote --tags --refs "$URL" 'mesa-26.2.*' | sed 's#.*refs/tags/##' | grep -v rc | sort -V | tail -1)"
+            if [ -z "$REF" ]; then REF="mesa-26.2.8"; fi
             echo "Tag '$MESA_TAG' nao existe. Usando '$REF' no lugar."
           fi
           echo "MESA_REF=$REF" >> "$GITHUB_ENV"
@@ -73,54 +65,6 @@ jobs:
           cd mesa
           echo "MESA_COMMIT=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
           echo "MESA_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
-
-      - name: Debloat da tabela de GPUs (opcional)
-        if: env.LIMITAR != 'nenhum'
-        run: |
-          cat > debloat.py <<'PY'
-          import os, re, sys, pathlib
-          mode = os.environ.get("LIMITAR", "a6xx")
-          if mode == "nenhum":
-              print("[debloat] desligado"); sys.exit(0)
-          def split_calls(text, name="add_gpus("):
-              i = 0
-              pat = re.compile(r"^" + re.escape(name), re.M)
-              while True:
-                  m = pat.search(text, i)
-                  if not m: return
-                  depth, j, in_str = 0, m.end() - 1, None
-                  while j < len(text):
-                      c = text[j]
-                      if in_str:
-                          if c == in_str and text[j-1] != "\\": in_str = None
-                      elif c in "\"'": in_str = c
-                      elif c == "#": j = text.index("\n", j)
-                      elif c == "(": depth += 1
-                      elif c == ")":
-                          depth -= 1
-                          if depth == 0: break
-                      j += 1
-                  yield m.start(), j + 1
-                  i = j + 1
-          f = pathlib.Path("mesa/src/freedreno/common/freedreno_devices.py")
-          text = f.read_text()
-          out, last, removed, kept = [], 0, 0, 0
-          for s, e in split_calls(text):
-              block = text[s:e]; out.append(text[last:s])
-              keep = "CHIP.A6XX" in block
-              if keep and mode == "a650":
-                  keep = re.search(r"FD650|0x0605|\b650\b", block) is not None
-              if keep: out.append(block); kept += 1
-              else: removed += 1
-              last = e
-          out.append(text[last:])
-          new = "".join(out)
-          print(f"[debloat] modo={mode} removidos: {removed} | mantidos: {kept}")
-          if kept == 0: sys.exit("ERRO: formato do arquivo mudou. Rode com limitar=nenhum.")
-          if "650" not in new: sys.exit("ERRO: Adreno 650 sumiu. Abortando.")
-          f.write_text(new)
-          PY
-          python3 debloat.py
 
       - name: Compilar
         run: |
@@ -165,31 +109,23 @@ jobs:
           meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
 
-      - name: Empacotar 3 drivers (pasta unica)
+      - name: Empacotar (1 driver pra toda a linha 600)
         run: |
-          set -euo pipefail
           TC="${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          PKGNAME="${NOME}.${VERSAO}"
           SO=$(find build -name libvulkan_freedreno.so | head -1)
           echo "Driver: $SO"
           test -f "$SO"
-
-          OUTDIR="out/Turnip-A6xx-${MESA_REF}-v${VERSAO}"
-          mkdir -p "$OUTDIR"
-
-          make_pkg() {
-            local PRESET="$1" NAME="$2" DESC="$3"
-            local PKGNAME="${NAME}.${VERSAO}"
-            local DIR="pkg-${PRESET}"
-            rm -rf "$DIR"
-            mkdir "$DIR"
-            cp "$SO" "$DIR/vulkan.adreno.so"
-            patchelf --set-soname vulkan.adreno.so "$DIR/vulkan.adreno.so"
-            "$TC/llvm-strip" --strip-unneeded "$DIR/vulkan.adreno.so"
-            cat > "$DIR/meta.json" <<J
+          mkdir pkg
+          cp "$SO" pkg/vulkan.adreno.so
+          patchelf --set-soname vulkan.adreno.so pkg/vulkan.adreno.so
+          cp pkg/vulkan.adreno.so "${PKGNAME}-unstripped.so"
+          "$TC/llvm-strip" --strip-unneeded pkg/vulkan.adreno.so
+          cat > pkg/meta.json <<J
           {
             "schemaVersion": 1,
             "name": "${PKGNAME}",
-            "description": "${DESC}. Mesa ${MESA_REF#mesa-}, KGSL, beta=${VULKAN_BETA}, tabela=${LIMITAR}. No OC/voltage.",
+            "description": "Mesa ${MESA_REF#mesa-}, KGSL, beta=${VULKAN_BETA}, Adreno 600 mobile (A605-A660). Focus frametime. No OC/voltage.",
             "author": "custom",
             "packageVersion": "${VERSAO}",
             "vendor": "Mesa",
@@ -198,43 +134,28 @@ jobs:
             "libraryName": "vulkan.adreno.so"
           }
           J
-            cat > "$DIR/build-info.txt" <<I
+          cat > build-info.txt <<I
           nome: ${PKGNAME}
-          preset: ${PRESET}
           mesa_ref: ${MESA_REF}
           mesa_commit: ${MESA_COMMIT}
           mesa_version: ${MESA_VERSION}
           android_api: ${API}
           vulkan_beta: ${VULKAN_BETA}
-          limitar: ${LIMITAR}
           otimizacao: ${OPT}
-          cpu_tuning: ${TUNING}
           I
-            (cd "$DIR" && zip -9 "../${OUTDIR}/${PKGNAME}.zip" meta.json vulkan.adreno.so build-info.txt)
-          }
+          cp build-info.txt pkg/build-info.txt
+          cd pkg && zip -9 "../${PKGNAME}.zip" meta.json vulkan.adreno.so build-info.txt
+          cd .. && ls -la
+          echo "PKGNAME=${PKGNAME}" >> "$GITHUB_ENV"
 
-          # Mesmo build seguro, 3 pacotes (Opção B). Sem overclock/voltagem.
-          make_pkg entry "Turnip-A6xx-Entry" "Adreno 600 mobile ENTRY (A605 A610 A612 A613 A615 A616) - safe"
-          make_pkg mid   "Turnip-A6xx-Mid"   "Adreno 600 mobile MID (A618 A619 A619L A620 A642L A644) - balanced"
-          make_pkg high  "Turnip-A6xx-High"  "Adreno 600 mobile HIGH (A630 A640 A650 A660) - performance"
-
-          cat > "$OUTDIR/LEIA-ME.txt" <<TXT
-          Turnip A6xx (Mesa ${MESA_REF}) - 3 pacotes
-          - Turnip-A6xx-Entry.${VERSAO}.zip: A605 A610 A612 A613 A615 A616
-          - Turnip-A6xx-Mid.${VERSAO}.zip:   A618 A619 A619L A620 A642L A644
-          - Turnip-A6xx-High.${VERSAO}.zip:  A630 A640 A650 A660
-
-          Importar o zip da faixa do seu celular no emulador (Custom GPU Driver).
-          Build seguro: sem overclock/undervolt/alteracao de voltagem.
-          TXT
-
-          ls -la "$OUTDIR"
-
-      - name: Publicar pasta com os 3 drivers
+      - name: Publicar driver
         uses: actions/upload-artifact@v4
         with:
-          name: Turnip-A6xx-${{ env.MESA_REF }}
-          path: out/Turnip-A6xx-*
+          name: ${{ env.PKGNAME }}
+          path: |
+            ${{ env.PKGNAME }}.zip
+            ${{ env.PKGNAME }}-unstripped.so
+            build-info.txt
 
       - name: Publicar log de build (sempre)
         if: always()
