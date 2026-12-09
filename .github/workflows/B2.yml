@@ -5,13 +5,13 @@ on:
     inputs:
       nome:
         description: "Nome do driver"
-        default: "Turnip-A6xx-Controle"
+        default: "Turnip-A6xx-2631"
       versao:
         description: "Versao (o X de Nome.X)"
         default: "1"
       mesa_tag:
         description: "Tag do Mesa (escada: 25.1.0, 25.1.9, 25.2.8, 25.3.6, 26.0.8, 26.2.8)"
-        default: "mesa-25.1.0"
+        default: "mesa-26.3.1"
       vulkan_beta:
         description: "vulkan-beta (a vencedora usa true)"
         type: boolean
