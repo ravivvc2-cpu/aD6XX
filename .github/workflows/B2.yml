@@ -1,36 +1,34 @@
-name: Build Turnip A6xx (26.2.x - otimizado anti-stutter)
+name: Build Turnip A6xx (controle - base vencedora)
 
 on:
   workflow_dispatch:
     inputs:
       nome:
         description: "Nome do driver"
-        default: "Turnip-A6xx-Otimizado"
+        default: "Turnip-A6xx-Controle"
       versao:
         description: "Versao (o X de Nome.X)"
         default: "1"
       mesa_tag:
-        description: "Tag do Mesa"
-        default: "mesa-26.2.8"
-      perfil:
-        description: "seguro = compativel com todas A6xx | a650 = tuning p/ CPU Cortex-A77 (SD865/870)"
-        type: choice
-        options: [seguro, a650]
-        default: a650
+        description: "Tag do Mesa (escada: 25.1.0, 25.1.9, 25.2.8, 25.3.6, 26.0.8, 26.2.8)"
+        default: "mesa-25.1.0"
+      vulkan_beta:
+        description: "vulkan-beta (a vencedora usa true)"
+        type: boolean
+        default: true
       otimizacao:
-        description: "Otimizacao do compilador (3 = padrao do Mesa release)"
+        description: "Otimizacao (a vencedora usa 2)"
         type: choice
-        options: ["3", "2", "s"]
-        default: "3"
-      lto:
-        description: "ThinLTO (teste separado: pode ajudar CPU, pode crashar)"
+        options: ["2", "3", "s"]
+        default: "2"
+      extras:
+        description: "Flags extras (ndebug, sem GL/tools/perfetto, page-size 16K). false = identico a vencedora"
         type: boolean
         default: false
-      limitar:
-        description: "Tabela de GPUs (a650 = so Adreno 650)"
-        type: choice
-        options: [nenhum, a6xx, a650]
-        default: nenhum
+      aplicar_patches:
+        description: "Aplicar patches/*.patch (false = Mesa limpo)"
+        type: boolean
+        default: false
       android_api:
         description: "API do Android (Android 13 = 33)"
         default: "33"
@@ -43,12 +41,11 @@ jobs:
       NOME: ${{ inputs.nome }}
       VERSAO: ${{ inputs.versao }}
       MESA_TAG: ${{ inputs.mesa_tag }}
-      PERFIL: ${{ inputs.perfil }}
+      VULKAN_BETA: ${{ inputs.vulkan_beta }}
       OPT: ${{ inputs.otimizacao }}
-      LTO: ${{ inputs.lto }}
-      LIMITAR: ${{ inputs.limitar }}
+      EXTRAS: ${{ inputs.extras }}
+      PATCHES: ${{ inputs.aplicar_patches }}
       API: ${{ inputs.android_api }}
-      VULKAN_BETA: "false"
 
     steps:
       - name: Checkout
@@ -82,7 +79,19 @@ jobs:
           echo "MESA_COMMIT=$(git rev-parse --short=10 HEAD)" >> "$GITHUB_ENV"
           echo "MESA_VERSION=$(cat VERSION)" >> "$GITHUB_ENV"
 
-      - name: Aplicar patches (opcional, pasta patches/*.patch)
+      - name: Checar fix de timeline KGSL (MR 44838)
+        run: |
+          F=mesa/src/freedreno/vulkan/tu_knl_kgsl.cc
+          if [ -f "$F" ] && grep -q "wait_timestamp_safe" "$F"; then
+            R="indicio presente (wait_timestamp_safe encontrado)"
+          else
+            R="ausente"
+          fi
+          echo "Timeline fix: $R"
+          echo "TIMELINE_FIX=$R" >> "$GITHUB_ENV"
+
+      - name: Aplicar patches (opcional)
+        if: env.PATCHES == 'true'
         run: |
           if ls patches/*.patch >/dev/null 2>&1; then
             for p in patches/*.patch; do
@@ -90,67 +99,15 @@ jobs:
               git -C mesa apply "$GITHUB_WORKSPACE/$p"
             done
           else
-            echo "Sem patches."
+            echo "Pasta patches/ vazia."
           fi
-
-      - name: Debloat da tabela de GPUs (opcional)
-        if: env.LIMITAR != 'nenhum'
-        run: |
-          cat > debloat.py <<'PY'
-          import os, re, sys, pathlib
-          mode = os.environ.get("LIMITAR", "a6xx")
-          if mode == "nenhum":
-              print("[debloat] desligado"); sys.exit(0)
-          def split_calls(text, name="add_gpus("):
-              i = 0
-              pat = re.compile(r"^" + re.escape(name), re.M)
-              while True:
-                  m = pat.search(text, i)
-                  if not m: return
-                  depth, j, in_str = 0, m.end() - 1, None
-                  while j < len(text):
-                      c = text[j]
-                      if in_str:
-                          if c == in_str and text[j-1] != "\\": in_str = None
-                      elif c in "\"'": in_str = c
-                      elif c == "#": j = text.index("\n", j)
-                      elif c == "(": depth += 1
-                      elif c == ")":
-                          depth -= 1
-                          if depth == 0: break
-                      j += 1
-                  yield m.start(), j + 1
-                  i = j + 1
-          f = pathlib.Path("mesa/src/freedreno/common/freedreno_devices.py")
-          text = f.read_text()
-          out, last, removed, kept = [], 0, 0, 0
-          for s, e in split_calls(text):
-              block = text[s:e]; out.append(text[last:s])
-              keep = "CHIP.A6XX" in block
-              if keep and mode == "a650":
-                  keep = re.search(r"FD650|0x0605|\b650\b", block) is not None
-              if keep: out.append(block); kept += 1
-              else: removed += 1
-              last = e
-          out.append(text[last:])
-          new = "".join(out)
-          print(f"[debloat] modo={mode} removidos: {removed} | mantidos: {kept}")
-          if kept == 0: sys.exit("ERRO: formato do arquivo mudou. Rode com limitar=nenhum.")
-          if "650" not in new: sys.exit("ERRO: Adreno 650 sumiu. Abortando.")
-          f.write_text(new)
-          PY
-          python3 debloat.py
 
       - name: Compilar
         run: |
           NDK="${{ steps.ndk.outputs.ndk-path }}"
           TC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          CF="-ffunction-sections -fdata-sections -fno-plt"
-          if [ "$PERFIL" = "a650" ]; then
-            # Cortex-A77 (SD 865/865+/870): ISA 8.2 + dotprod. NAO usar em CPUs mais antigas.
-            CF="$CF -march=armv8.2-a+dotprod -mtune=cortex-a77"
-          fi
-          LDF="-Wl,--gc-sections -Wl,--icf=all -Wl,-O2 -Wl,-z,max-page-size=16384"
+          CF="-ffunction-sections -fdata-sections"
+          LDF="-Wl,--gc-sections"
           cat > cross.txt <<X
           [binaries]
           ar = '$TC/llvm-ar'
@@ -167,16 +124,11 @@ jobs:
           X
           OPTS=mesa/meson.options; [ -f "$OPTS" ] || OPTS=mesa/meson_options.txt
           ARGS=(
-            -Dbuildtype=release -Doptimization=$OPT -Dstrip=false -Db_ndebug=true
+            -Dbuildtype=release -Doptimization=$OPT -Dstrip=false
             -Dplatforms=android -Dplatform-sdk-version=$API -Dandroid-stub=true
             -Degl=disabled -Dgallium-drivers= -Dvulkan-drivers=freedreno
             -Dfreedreno-kmds=kgsl
-            -Dc_args="$CF" -Dcpp_args="$CF"
-            -Dc_link_args="$LDF" -Dcpp_link_args="$LDF"
           )
-          if [ "$LTO" = "true" ]; then
-            ARGS+=(-Db_lto=true -Db_lto_mode=thin)
-          fi
           opt() {
             if grep -qE "['\"]$1['\"]" "$OPTS"; then
               ARGS+=("-D$1=$2")
@@ -188,14 +140,19 @@ jobs:
           opt vulkan-beta "$VULKAN_BETA"
           opt allow-fallback-for libdrm
           opt video-codecs ""
-          opt perfetto false
-          opt tools ""
-          opt vulkan-layers ""
-          opt gles1 disabled
-          opt gles2 disabled
-          opt glx disabled
-          opt gbm disabled
-          opt llvm disabled
+          if [ "$EXTRAS" = "true" ]; then
+            ARGS+=(-Db_ndebug=true)
+            LDF="$LDF -Wl,-z,max-page-size=16384"
+            opt perfetto false
+            opt tools ""
+            opt vulkan-layers ""
+            opt gles1 disabled
+            opt gles2 disabled
+            opt glx disabled
+            opt gbm disabled
+            opt llvm disabled
+          fi
+          ARGS+=(-Dc_args="$CF" -Dcpp_args="$CF" -Dc_link_args="$LDF" -Dcpp_link_args="$LDF")
           echo "Opcoes do meson: ${ARGS[*]}"
           meson setup build mesa --cross-file cross.txt "${ARGS[@]}"
           meson compile -C build
@@ -216,7 +173,7 @@ jobs:
           {
             "schemaVersion": 1,
             "name": "${PKGNAME}",
-            "description": "Mesa ${MESA_REF#mesa-}, KGSL, perfil=${PERFIL}, O${OPT}, lto=${LTO}, tabela=${LIMITAR}. No OC/voltage.",
+            "description": "Mesa ${MESA_REF#mesa-}, KGSL, beta=${VULKAN_BETA}, O${OPT}, extras=${EXTRAS}. No OC/voltage.",
             "author": "custom",
             "packageVersion": "${VERSAO}",
             "vendor": "Mesa",
@@ -231,11 +188,11 @@ jobs:
           mesa_commit: ${MESA_COMMIT}
           mesa_version: ${MESA_VERSION}
           android_api: ${API}
-          perfil: ${PERFIL}
-          otimizacao: ${OPT}
-          lto: ${LTO}
-          limitar: ${LIMITAR}
           vulkan_beta: ${VULKAN_BETA}
+          otimizacao: ${OPT}
+          extras: ${EXTRAS}
+          patches: ${PATCHES}
+          timeline_fix: ${TIMELINE_FIX}
           I
           cp build-info.txt pkg/build-info.txt
           cd pkg && zip -9 "../${PKGNAME}.zip" meta.json vulkan.adreno.so build-info.txt
