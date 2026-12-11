@@ -98,5 +98,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Turnip-A6xx-${{ inputs.mesa_tag }}
-          path: ${{ runner.temp }}/turnip/*.zip
+          path: ${{ runner.temp }}/turnip/Turnip-*.zip
           if-no-files-found: error
