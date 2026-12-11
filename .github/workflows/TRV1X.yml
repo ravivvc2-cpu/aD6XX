@@ -1,12 +1,15 @@
-name: Build DriverTRV1.x (a6xx)
+name: Build Turnip A6xx (estavel)
 
 on:
   workflow_dispatch:
     inputs:
-      mesa_ref:
-        description: "Tag/commit do Mesa (ex.: mesa-26.3.0)"
-        required: false
-        default: "main"
+      mesa_tag:
+        description: Tag do Mesa
+        type: choice
+        default: mesa-25.1.0
+        options:
+          - mesa-25.1.0
+          - mesa-26.3.2
 
 permissions:
   contents: read
@@ -14,53 +17,40 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
     steps:
-      - name: Instalar dependências
+      - name: Dependencias
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build unzip flex bison git perl \
-            python3-pip glslang-tools curl zip clang lld
-          pip3 install --break-system-packages meson mako
+          sudo apt-get install -y build-essential ninja-build unzip zip curl \
+            flex bison git pkg-config glslang-tools python3-pip
+          pip3 install --break-system-packages meson mako pyyaml packaging
 
-      - name: Compilar DriverTRV1.x
+      - name: Compilar
         env:
-          MESA_REF: ${{ inputs.mesa_ref || 'main' }}
+          MESA_TAG: ${{ inputs.mesa_tag }}
         run: |
           set -euo pipefail
-          NDK_VER=android-ndk-r29
           OUT="$RUNNER_TEMP/turnip"
-          mkdir -p "$OUT"
-          curl -fsSL "https://dl.google.com/android/repository/${NDK_VER}-linux.zip" -o "$OUT/ndk.zip"
-          unzip -q "$OUT/ndk.zip" -d "$OUT"
-          NDK="$OUT/$NDK_VER/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "$OUT/pkg"
+          cd "$OUT"
 
-          git init -q "$OUT/mesa"
-          git -C "$OUT/mesa" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
-          git -C "$OUT/mesa" fetch -q --depth=1 origin "$MESA_REF"
-          git -C "$OUT/mesa" checkout -q --detach FETCH_HEAD
-          cd "$OUT/mesa"
+          curl -fsSL https://dl.google.com/android/repository/android-ndk-r29-linux.zip -o ndk.zip
+          unzip -q ndk.zip
+          NDK="$OUT/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64"
 
-          sed -i 's/typedef const native_handle_t\* buffer_handle_t;/typedef void* buffer_handle_t;/g' include/android_stub/cutils/native_handle.h || true
-          sed -i 's/, hnd->handle/, (void *)hnd->handle/g' src/util/u_gralloc/u_gralloc_fallback.c || true
-          sed -i -E 's/([a-z_]+)->handle->/((const native_handle_t *)\1->handle)->/g' src/vulkan/runtime/vk_android.c || true
-          sed -i 's/anb->handle->/((const native_handle_t *)anb->handle)->/g' src/vulkan/runtime/vk_android.c || true
-          sed -i "/-Werror=gnu-empty-initializer/d" meson.build || true
+          git clone -q --depth=1 --branch "$MESA_TAG" \
+            https://gitlab.freedesktop.org/mesa/mesa.git mesa
 
-          CVER=36
-          for v in 36 35 34; do
-            if [ -f "$NDK/aarch64-linux-android$v-clang" ]; then CVER=$v; break; fi
-          done
-
-          cat > android-aarch64.txt <<EOF
+          cat > cross.txt <<EOF
           [binaries]
-          ar = '$NDK/llvm-ar'
-          c = ['$NDK/aarch64-linux-android$CVER-clang']
-          cpp = ['$NDK/aarch64-linux-android$CVER-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
-          c_ld = '$NDK/ld.lld'
-          cpp_ld = '$NDK/ld.lld'
-          strip = '$NDK/llvm-strip'
-          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK/pkg-config', '/usr/bin/pkg-config']
+          ar = '$NDK/bin/llvm-ar'
+          c = '$NDK/bin/aarch64-linux-android33-clang'
+          cpp = ['$NDK/bin/aarch64-linux-android33-clang++', '-static-libstdc++']
+          c_ld = 'lld'
+          cpp_ld = 'lld'
+          strip = '$NDK/bin/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK/sysroot/usr/lib/pkgconfig', '/usr/bin/pkg-config']
 
           [host_machine]
           system = 'android'
@@ -69,47 +59,43 @@ jobs:
           endian = 'little'
           EOF
 
-          meson setup build-android \
-            --cross-file android-aarch64.txt \
-            --prefix "$PWD/install" --libdir lib \
-            -Dbuildtype=release -Dstrip=true \
-            -Dplatforms=android -Dplatform-sdk-version=36 -Dandroid-stub=true \
-            -Dgallium-drivers= -Dvulkan-drivers=freedreno \
-            -Dfreedreno-kmds=kgsl -Degl=disabled \
-            -Dandroid-libbacktrace=disabled -Dvideo-codecs=
+          meson setup build mesa --cross-file cross.txt \
+            -Dbuildtype=release \
+            -Doptimization=2 \
+            -Dplatforms=android \
+            -Dplatform-sdk-version=33 \
+            -Dandroid-stub=true \
+            -Dandroid-libbacktrace=disabled \
+            -Dgallium-drivers= \
+            -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl \
+            -Dvulkan-beta=true \
+            -Degl=disabled
+          ninja -C build
 
-          ninja -C build-android install
-          test -f install/lib/libvulkan_freedreno.so
+          cp build/src/freedreno/vulkan/libvulkan_freedreno.so pkg/
+          "$NDK/bin/llvm-strip" pkg/libvulkan_freedreno.so
 
-          echo "=== Dependências do .so ==="
-          "$NDK/llvm-readelf" -d install/lib/libvulkan_freedreno.so | grep NEEDED || true
-          if "$NDK/llvm-readelf" -d install/lib/libvulkan_freedreno.so | grep -q 'libc++_shared.so'; then
-            echo "ERRO: ainda depende de libc++_shared.so"
-            exit 1
-          fi
-
-          python3 - <<'PY'
-          import json, pathlib
-          meta = {
+          cat > pkg/meta.json <<EOF
+          {
             "schemaVersion": 1,
-            "name": "DriverTRV1.x",
-            "description": "Mesa + kgsl (release, libc++ estática)",
-            "author": "ci",
-            "packageVersion": "1.0",
+            "name": "Turnip A6xx $MESA_TAG",
+            "description": "Adreno 6xx, KGSL, O2, sem patches",
+            "author": "ravivvc2-cpu",
+            "packageVersion": "1",
             "vendor": "Mesa",
-            "driverVersion": "Vulkan 1.4",
-            "minApi": 28,
-            "libraryName": "libvulkan_freedreno.so",
+            "driverVersion": "$(cat mesa/VERSION)",
+            "minApi": 33,
+            "libraryName": "libvulkan_freedreno.so"
           }
-          pathlib.Path("install/lib/meta.json").write_text(json.dumps(meta, indent=2) + "\n")
-          PY
+          EOF
 
-          cd install/lib
-          zip -9 -q "$GITHUB_WORKSPACE/DriverTRV1.x.zip" libvulkan_freedreno.so meta.json
+          cd pkg
+          zip -q "../Turnip-A6xx-$MESA_TAG.zip" libvulkan_freedreno.so meta.json
 
-      - name: Upload
+      - name: Enviar driver
         uses: actions/upload-artifact@v4
         with:
-          name: DriverTRV1.x
-          path: DriverTRV1.x.zip
+          name: Turnip-A6xx-${{ inputs.mesa_tag }}
+          path: ${{ runner.temp }}/turnip/*.zip
           if-no-files-found: error
