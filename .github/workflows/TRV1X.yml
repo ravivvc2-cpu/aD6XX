@@ -32,11 +32,12 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/turnip"
-          mkdir -p "$OUT/pkg"
+          mkdir -p "$OUT/pkg" "$OUT/saida"
           cd "$OUT"
 
           curl -fsSL https://dl.google.com/android/repository/android-ndk-r29-linux.zip -o ndk.zip
           unzip -q ndk.zip
+          rm ndk.zip
           NDK="$OUT/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64"
 
           git clone -q --depth=1 --branch "$MESA_TAG" \
@@ -92,11 +93,11 @@ jobs:
           EOF
 
           cd pkg
-          zip -q "../Turnip-A6xx-$MESA_TAG.zip" libvulkan_freedreno.so meta.json
+          zip -q "../saida/Turnip-A6xx-$MESA_TAG.zip" libvulkan_freedreno.so meta.json
 
       - name: Enviar driver
         uses: actions/upload-artifact@v4
         with:
           name: Turnip-A6xx-${{ inputs.mesa_tag }}
-          path: ${{ runner.temp }}/turnip/Turnip-*.zip
+          path: ${{ runner.temp }}/turnip/saida/*.zip
           if-no-files-found: error
