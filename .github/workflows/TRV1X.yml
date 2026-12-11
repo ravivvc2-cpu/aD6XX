@@ -70,6 +70,7 @@ jobs:
             -Dvulkan-drivers=freedreno \
             -Dfreedreno-kmds=kgsl \
             -Dvulkan-beta=true \
+            -Dcpp_args=-Wno-c++11-narrowing \
             -Degl=disabled
           ninja -C build
 
