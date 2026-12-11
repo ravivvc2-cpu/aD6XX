@@ -1,0 +1,109 @@
+name: Build DriverTRV1.x (a6xx)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mesa_ref:
+        description: "Tag/commit do Mesa (ex.: mesa-26.3.0)"
+        required: false
+        default: "main"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Instalar dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build unzip flex bison git perl \
+            python3-pip glslang-tools curl zip clang lld
+          pip3 install --break-system-packages meson mako
+
+      - name: Compilar DriverTRV1.x
+        env:
+          MESA_REF: ${{ inputs.mesa_ref || 'main' }}
+        run: |
+          set -euo pipefail
+          NDK_VER=android-ndk-r29
+          OUT="$RUNNER_TEMP/turnip"
+          mkdir -p "$OUT"
+          curl -fsSL "https://dl.google.com/android/repository/${NDK_VER}-linux.zip" -o "$OUT/ndk.zip"
+          unzip -q "$OUT/ndk.zip" -d "$OUT"
+          NDK="$OUT/$NDK_VER/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+          git init -q "$OUT/mesa"
+          git -C "$OUT/mesa" remote add origin https://gitlab.freedesktop.org/mesa/mesa.git
+          git -C "$OUT/mesa" fetch -q --depth=1 origin "$MESA_REF"
+          git -C "$OUT/mesa" checkout -q --detach FETCH_HEAD
+          cd "$OUT/mesa"
+
+          sed -i 's/typedef const native_handle_t\* buffer_handle_t;/typedef void* buffer_handle_t;/g' include/android_stub/cutils/native_handle.h || true
+          sed -i 's/, hnd->handle/, (void *)hnd->handle/g' src/util/u_gralloc/u_gralloc_fallback.c || true
+          sed -i -E 's/([a-z_]+)->handle->/((const native_handle_t *)\1->handle)->/g' src/vulkan/runtime/vk_android.c || true
+          sed -i 's/anb->handle->/((const native_handle_t *)anb->handle)->/g' src/vulkan/runtime/vk_android.c || true
+          sed -i "/-Werror=gnu-empty-initializer/d" meson.build || true
+
+          CVER=36
+          for v in 36 35 34; do
+            if [ -f "$NDK/aarch64-linux-android$v-clang" ]; then CVER=$v; break; fi
+          done
+
+          cat > android-aarch64.txt <<EOF
+          [binaries]
+          ar = '$NDK/llvm-ar'
+          c = ['$NDK/aarch64-linux-android$CVER-clang']
+          cpp = ['$NDK/aarch64-linux-android$CVER-clang++', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
+          c_ld = '$NDK/ld.lld'
+          cpp_ld = '$NDK/ld.lld'
+          strip = '$NDK/llvm-strip'
+          pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK/pkg-config', '/usr/bin/pkg-config']
+
+          [host_machine]
+          system = 'android'
+          cpu_family = 'aarch64'
+          cpu = 'armv8'
+          endian = 'little'
+          EOF
+
+          meson setup build-android \
+            --cross-file android-aarch64.txt \
+            --prefix "$PWD/install" --libdir lib \
+            -Dbuildtype=release -Dstrip=true \
+            -Dplatforms=android -Dplatform-sdk-version=36 -Dandroid-stub=true \
+            -Dgallium-drivers= -Dvulkan-drivers=freedreno \
+            -Dfreedreno-kmds=kgsl -Degl=disabled \
+            -Dandroid-libbacktrace=disabled -Dvideo-codecs=
+
+          ninja -C build-android install
+          test -f install/lib/libvulkan_freedreno.so
+
+          python3 - <<'PY'
+          import json, pathlib
+          meta = {
+            "schemaVersion": 1,
+            "name": "DriverTRV1.x",
+            "description": "Mesa + kgsl (release)",
+            "author": "ci",
+            "packageVersion": "1.0",
+            "vendor": "Mesa",
+            "driverVersion": "Vulkan 1.4",
+            "minApi": 28,
+            "libraryName": "libvulkan_freedreno.so",
+          }
+          pathlib.Path("install/lib/meta.json").write_text(json.dumps(meta, indent=2) + "\n")
+          PY
+
+          cd install/lib
+          zip -9 -q "$GITHUB_WORKSPACE/DriverTRV1.x.zip" libvulkan_freedreno.so meta.json
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: DriverTRV1.x
+          path: DriverTRV1.x.zip
+          if-no-files-found: error
+          
